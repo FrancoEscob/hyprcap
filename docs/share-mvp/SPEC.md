@@ -1,6 +1,6 @@
 # Hyprcap Share MVP — Spec
 
-**Status:** `in-progress`  
+**Status:** `done` (code + tests; VPS deploy still needs CONFIRM)  
 **Parent:** `SPEC.md` v1 (daemon-on-demand, GUI is a client view)  
 **Date decisions closed:** 2026-08-20  
 **Project path:** `~/Projects/record-ui`  
