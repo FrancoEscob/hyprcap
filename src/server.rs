@@ -1350,6 +1350,8 @@ mod tests {
             // Fixed name so unit tests never call hyprctl / real outputs.
             fullscreen_output: Some("TEST-OUT".into()),
             one_fps: None,
+            share_base_url: None,
+            share_token: None,
         }
     }
 

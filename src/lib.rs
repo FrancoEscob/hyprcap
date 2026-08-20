@@ -10,6 +10,7 @@ pub mod ipc;
 pub mod ports;
 pub mod recorder;
 pub mod server;
+pub mod share;
 pub mod sys;
 
 pub use config::Config;

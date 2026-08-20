@@ -56,6 +56,12 @@ pub struct Config {
     /// CLI/IPC `--fps` / `fps` overrides this for a single start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_fps: Option<u32>,
+    /// Share service origin (e.g. `http://127.0.0.1:8787`). Empty/None = Share off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_base_url: Option<String>,
+    /// Bearer token for `POST /api/upload`. Empty/None = Share off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_token: Option<String>,
 }
 
 impl Default for Config {
@@ -81,6 +87,8 @@ impl Default for Config {
             stop_term_timeout_ms: 2000,
             fullscreen_output: None,
             one_fps: None,
+            share_base_url: None,
+            share_token: None,
         }
     }
 }
@@ -123,6 +131,8 @@ impl Config {
             stop_term_timeout_ms: 2000,
             fullscreen_output: None,
             one_fps: None,
+            share_base_url: None,
+            share_token: None,
         }
     }
 
@@ -173,6 +183,11 @@ impl Config {
     /// first-run and `Some(0)` → sticky Auto (see field docs / DUAL-MONITOR §5.3).
     pub fn one_fps_override(&self) -> Option<u32> {
         self.one_fps
+    }
+
+    /// Share is on only when both origin and token are non-empty after trim.
+    pub fn share_enabled(&self) -> bool {
+        crate::share::share_enabled(self.share_base_url.as_deref(), self.share_token.as_deref())
     }
 
     /// Write this config as TOML to `path` (creates parent dirs).
@@ -279,6 +294,8 @@ struct PartialConfig {
     stop_term_timeout_ms: Option<u64>,
     fullscreen_output: Option<String>,
     one_fps: Option<u32>,
+    share_base_url: Option<String>,
+    share_token: Option<String>,
 }
 
 impl PartialConfig {
@@ -325,6 +342,12 @@ impl PartialConfig {
         if let Some(v) = self.one_fps {
             base.one_fps = Some(v);
         }
+        if let Some(v) = self.share_base_url {
+            base.share_base_url = Some(v);
+        }
+        if let Some(v) = self.share_token {
+            base.share_token = Some(v);
+        }
         base
     }
 }
@@ -347,6 +370,9 @@ mod tests {
         assert_eq!(cfg.stop_term_timeout_ms, 2000);
         assert!(cfg.fullscreen_output.is_none());
         assert!(cfg.one_fps.is_none());
+        assert!(cfg.share_base_url.is_none());
+        assert!(cfg.share_token.is_none());
+        assert!(!cfg.share_enabled());
     }
 
     #[test]
@@ -374,6 +400,41 @@ one_fps = 144
         assert_eq!(cfg.fullscreen_output.as_deref(), Some("HDMI-A-1"));
         assert_eq!(cfg.one_fps, Some(144));
         assert_eq!(cfg.one_fps_override(), Some(144));
+        assert!(!cfg.share_enabled());
+    }
+
+    #[test]
+    fn c1_share_keys_from_toml() {
+        let defaults = Config::with_home(Path::new("/home/test"), None);
+        let toml = r#"
+share_base_url = "http://127.0.0.1:8787"
+share_token = "replace-me"
+"#;
+        let cfg = Config::parse_toml(toml, defaults).unwrap();
+        assert_eq!(cfg.share_base_url.as_deref(), Some("http://127.0.0.1:8787"));
+        assert_eq!(cfg.share_token.as_deref(), Some("replace-me"));
+        assert!(cfg.share_enabled());
+    }
+
+    #[test]
+    fn c2_partial_toml_without_share_keeps_disabled() {
+        let defaults = Config::with_home(Path::new("/home/test"), None);
+        let cfg = Config::parse_toml("audio_default = true\n", defaults.clone()).unwrap();
+        assert!(cfg.share_base_url.is_none());
+        assert!(cfg.share_token.is_none());
+        assert!(!cfg.share_enabled());
+        assert_eq!(cfg.output_dir, defaults.output_dir);
+    }
+
+    #[test]
+    fn c3_whitespace_share_keys_are_disabled() {
+        let defaults = Config::with_home(Path::new("/home/test"), None);
+        let toml = r#"
+share_base_url = "   "
+share_token = "tok"
+"#;
+        let cfg = Config::parse_toml(toml, defaults).unwrap();
+        assert!(!cfg.share_enabled());
     }
 
     #[test]
@@ -469,6 +530,20 @@ one_fps = 144
         assert_eq!(loaded2.fullscreen_output.as_deref(), Some("HDMI-A-1"));
         assert!(loaded2.audio_default);
         assert!(!loaded2.copy_path);
+
+        // Share keys survive load→mutate pickers→save (must not wipe).
+        cfg.share_base_url = Some("http://127.0.0.1:8787".into());
+        cfg.share_token = Some("replace-me".into());
+        cfg.save_to_path(&path).unwrap();
+        let loaded_share =
+            Config::load_from_path(&path, Config::with_home(Path::new("/home/test"), None))
+                .unwrap();
+        assert_eq!(
+            loaded_share.share_base_url.as_deref(),
+            Some("http://127.0.0.1:8787")
+        );
+        assert_eq!(loaded_share.share_token.as_deref(), Some("replace-me"));
+        assert!(loaded_share.share_enabled());
 
         // Unset one_fps / fullscreen_output (None) omits those keys.
         cfg.one_fps = None;

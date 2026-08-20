@@ -100,6 +100,13 @@ enum WorkerCmd {
         plan: hyprcap::audio::AudioPlan,
         epoch: u64,
     },
+    /// Upload last clip to the share service (GUI-side HTTP; not session IPC).
+    Share {
+        path: PathBuf,
+        title: String,
+        base_url: String,
+        token: String,
+    },
     Stop,
     ShutdownWorker,
 }
@@ -131,6 +138,13 @@ enum UiMsg {
     SubscribeFailed(String),
     /// Pulse/PipeWire inventory for audio pickers.
     AudioList(IpcResponse),
+    ShareDone {
+        url: String,
+        copied: bool,
+    },
+    ShareFailed {
+        message: String,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -204,6 +218,7 @@ fn worker_main(
         let mut want_stop = false;
         let mut want_list_audio = false;
         let mut starts: Vec<WorkerCmd> = Vec::new();
+        let mut shares: Vec<WorkerCmd> = Vec::new();
         let mut want_poll = false;
 
         for c in cmds {
@@ -217,6 +232,7 @@ fn worker_main(
                 | s @ WorkerCmd::StartBoth { .. } => {
                     starts.push(s);
                 }
+                s @ WorkerCmd::Share { .. } => shares.push(s),
             }
         }
 
@@ -321,6 +337,45 @@ fn worker_main(
             });
             if let Ok(mut g) = start_handles.lock() {
                 // Drop finished handles opportunistically (join completed ones).
+                g.retain(|h| !h.is_finished());
+                g.push(handle);
+            }
+        }
+
+        // Share uploads on dedicated threads — never block subscribe / stop / status.
+        for share in shares {
+            let tx = ui_tx.clone();
+            let sd = Arc::clone(&shutting_down);
+            let handle = thread::spawn(move || {
+                let WorkerCmd::Share {
+                    path,
+                    title,
+                    base_url,
+                    token,
+                } = share
+                else {
+                    return;
+                };
+                match hyprcap::share::upload_file(&base_url, &token, &path, &title) {
+                    Ok(resp) => {
+                        if sd.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let copied = hyprcap::share::copy_text_wl(&resp.url).is_ok();
+                        let _ = tx.send(UiMsg::ShareDone {
+                            url: resp.url,
+                            copied,
+                        });
+                    }
+                    Err(e) => {
+                        if sd.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let _ = tx.send(UiMsg::ShareFailed { message: e });
+                    }
+                }
+            });
+            if let Ok(mut g) = start_handles.lock() {
                 g.retain(|h| !h.is_finished());
                 g.push(handle);
             }
@@ -510,6 +565,8 @@ struct ViewState {
     audio_from_server: bool,
     /// Last time we ran live inventory/ffmpeg gate check (idle chrome throttle).
     last_both_revalidate: Option<Instant>,
+    /// Share HTTP upload in flight (GUI-side; not session IPC).
+    share_in_flight: bool,
 }
 
 fn build_window(
@@ -528,7 +585,7 @@ fn build_window(
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Hyprcap")
-        .default_width(340)
+        .default_width(380)
         .default_height(420)
         .resizable(true)
         .build();
@@ -695,18 +752,27 @@ fn build_window(
     msg_label.set_halign(Align::Start);
     msg_label.set_wrap(true);
     msg_label.set_xalign(0.0);
+    msg_label.set_selectable(true);
     msg_label.add_css_class("dim-label");
     root.append(&msg_label);
 
     let open_row = GtkBox::new(Orientation::Horizontal, 8);
     let open_file_btn = Button::with_label("Open file");
     let open_folder_btn = Button::with_label("Open folder");
+    let share_btn = Button::with_label("Share");
     open_file_btn.set_hexpand(true);
     open_folder_btn.set_hexpand(true);
+    share_btn.set_hexpand(true);
     open_file_btn.set_sensitive(false);
     open_folder_btn.set_sensitive(false);
+    share_btn.set_sensitive(false);
+    share_btn.set_tooltip_text(Some(share_disabled_tooltip(
+        loaded_cfg.share_enabled(),
+        false,
+    )));
     open_row.append(&open_file_btn);
     open_row.append(&open_folder_btn);
+    open_row.append(&share_btn);
     root.append(&open_row);
 
     window.set_content(Some(&root));
@@ -721,6 +787,7 @@ fn build_window(
         audio_from_server: false,
         // Initial build already ran list_output_inventory + which(ffmpeg).
         last_both_revalidate: Some(Instant::now()),
+        share_in_flight: false,
     }));
 
     // Track timeout SourceIds so close can cancel them.
@@ -1102,6 +1169,61 @@ fn build_window(
         });
     }
 
+    // --- Share last file (background HTTP; does not touch session IPC) ---
+    {
+        let worker = Rc::clone(&worker);
+        let view = Rc::clone(&view);
+        let sticky_cfg = Rc::clone(&sticky_cfg);
+        let share_btn = share_btn.clone();
+        let msg_label = msg_label.clone();
+        let closed = Rc::clone(&closed);
+        share_btn.connect_clicked(move |btn| {
+            if closed.get() {
+                return;
+            }
+            let worker_ref = worker.borrow();
+            let Some(w) = worker_ref.as_ref() else {
+                msg_label.set_text("Session worker unavailable");
+                return;
+            };
+            let (path, already) = {
+                let v = view.borrow();
+                (v.last_path.clone(), v.share_in_flight)
+            };
+            if already {
+                return;
+            }
+            let Some(path) = path else {
+                msg_label.set_text("No last file to share");
+                return;
+            };
+            let cfg = sticky_cfg.borrow().clone();
+            if !cfg.share_enabled() {
+                msg_label.set_text(share_disabled_tooltip(false, true));
+                refresh_share_button(&view, &cfg, btn);
+                return;
+            }
+            let base_url = cfg.share_base_url.clone().unwrap_or_default();
+            let token = cfg.share_token.clone().unwrap_or_default();
+            let title = hyprcap::share::title_from_path(Path::new(&path));
+            match w.tx.send(WorkerCmd::Share {
+                path: PathBuf::from(&path),
+                title,
+                base_url,
+                token,
+            }) {
+                Ok(()) => {
+                    view.borrow_mut().share_in_flight = true;
+                    btn.set_sensitive(false);
+                    msg_label.set_text("Uploading…");
+                }
+                Err(_) => {
+                    msg_label.set_text("Worker unavailable");
+                }
+            }
+        });
+    }
+
     // --- Status poll (coalesced) ---
     {
         let worker = Rc::clone(&worker);
@@ -1161,6 +1283,7 @@ fn build_window(
             primary: primary.clone(),
             open_file_btn,
             open_folder_btn,
+            share_btn,
             region_btn,
             full_btn,
             both_btn,
@@ -1256,6 +1379,7 @@ struct UiWidgets {
     primary: Button,
     open_file_btn: Button,
     open_folder_btn: Button,
+    share_btn: Button,
     region_btn: ToggleButton,
     full_btn: ToggleButton,
     both_btn: ToggleButton,
@@ -1404,6 +1528,20 @@ fn apply_msg(msg: UiMsg, view: &Rc<RefCell<ViewState>>, w: &UiWidgets, closed: &
             if let Some(win) = w.window.upgrade() {
                 win.close();
             }
+        }
+        UiMsg::ShareDone { url, copied } => {
+            view.borrow_mut().share_in_flight = false;
+            if copied {
+                w.msg_label.set_text(&format!("Shared — URL copied: {url}"));
+            } else {
+                w.msg_label.set_text(&format!("Shared: {url}  (clipboard warning)"));
+            }
+            refresh_share_button(view, &w.sticky_cfg.borrow(), &w.share_btn);
+        }
+        UiMsg::ShareFailed { message } => {
+            view.borrow_mut().share_in_flight = false;
+            w.msg_label.set_text(&format!("Share failed: {message}"));
+            refresh_share_button(view, &w.sticky_cfg.borrow(), &w.share_btn);
         }
     }
 }
@@ -1558,6 +1696,7 @@ fn apply_status(
         w.open_file_btn.set_sensitive(true);
         w.open_folder_btn.set_sensitive(true);
     }
+    refresh_share_button(view, &w.sticky_cfg.borrow(), &w.share_btn);
 
     let (stop_in_flight, stopping_both) = {
         let v = view.borrow();
@@ -2094,6 +2233,31 @@ fn revalidate_both_gate(both_btn: &ToggleButton, both_eligible: &Cell<bool>) -> 
 ///   inventory / no selection), **leave** the existing pin alone — never clear.
 /// - `fps`: `None` = Auto → stored as `one_fps = 0` (sticky). `Some(n)` → `one_fps = n`.
 /// - Load errors: **do not save** (avoids wiping a corrupt/unreadable config with defaults).
+/// Share chrome: enabled only with a last file + share config, and not in flight.
+fn share_button_sensitive(has_last_path: bool, share_cfg: bool, in_flight: bool) -> bool {
+    has_last_path && share_cfg && !in_flight
+}
+
+fn share_disabled_tooltip(share_cfg: bool, has_last_path: bool) -> &'static str {
+    if !share_cfg {
+        "Set share_base_url and share_token in ~/.config/hyprcap/config.toml"
+    } else if !has_last_path {
+        "Share the last recording after you stop."
+    } else {
+        "Upload the last recording and copy a public URL."
+    }
+}
+
+fn refresh_share_button(view: &Rc<RefCell<ViewState>>, cfg: &Config, btn: &Button) {
+    let (has_last, in_flight) = {
+        let v = view.borrow();
+        (v.last_path.is_some(), v.share_in_flight)
+    };
+    let cfg_on = cfg.share_enabled();
+    btn.set_sensitive(share_button_sensitive(has_last, cfg_on, in_flight));
+    btn.set_tooltip_text(Some(share_disabled_tooltip(cfg_on, has_last)));
+}
+
 fn persist_one_pickers(output: Option<&str>, fps: Option<u32>) -> Result<(), String> {
     let paths = EnvPaths::from_env();
     let mut cfg = Config::load(&paths).map_err(|e| {
@@ -2495,5 +2659,24 @@ mod picker_tests {
         // Idle without stop / message → None (leave label alone)
         let idle = ipc_status("Idle", None, None);
         assert!(status_message_line(None, &idle, false, false).is_none());
+    }
+
+    #[test]
+    fn c5_share_button_enablement_matrix() {
+        // (has_last_path, share_cfg, in_flight, want)
+        let cases: &[(bool, bool, bool, bool)] = &[
+            (false, false, false, false),
+            (true, false, false, false),
+            (false, true, false, false),
+            (true, true, false, true),
+            (true, true, true, false),
+        ];
+        for &(path, cfg, flight, want) in cases {
+            assert_eq!(
+                share_button_sensitive(path, cfg, flight),
+                want,
+                "path={path} cfg={cfg} flight={flight}"
+            );
+        }
     }
 }

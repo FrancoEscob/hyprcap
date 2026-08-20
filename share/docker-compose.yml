@@ -1,0 +1,24 @@
+# Local / later-VPS shape. Bind loopback only.
+# Do NOT `compose up` on the VPS unless the user explicitly CONFIRMs.
+#
+# Later Cloudflare Tunnel (not applied here):
+#   cap.francoescob.com → http://127.0.0.1:8787
+
+services:
+  hyprcap-share:
+    build: .
+    image: hyprcap-share:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      SHARE_TOKEN: ${SHARE_TOKEN:-replace-me}
+      DATA_DIR: /data
+      LISTEN: 0.0.0.0:8787
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:8787}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-524288000}
+    volumes:
+      - share-data:/data
+
+volumes:
+  share-data:
