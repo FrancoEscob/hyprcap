@@ -1004,6 +1004,10 @@ pub fn run_production_server() -> Result<(), Box<dyn std::error::Error>> {
         config,
     );
 
+    // Previous daemon may have died without teardown; modules live in PipeWire.
+    // Once per daemon boot — not on every `status`.
+    crate::audio::scavenge_orphans(&[]);
+
     run_loop(bound, runtime, recorder, true)?;
     Ok(())
 }
@@ -1043,9 +1047,7 @@ fn resolve_server_exe() -> Result<PathBuf, std::io::Error> {
 
     Err(std::io::Error::new(
         std::io::ErrorKind::NotFound,
-        format!(
-            "could not find hyprcap binary to spawn session server (current_exe={current:?})"
-        ),
+        format!("could not find hyprcap binary to spawn session server (current_exe={current:?})"),
     ))
 }
 
