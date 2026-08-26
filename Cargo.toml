@@ -28,3 +28,9 @@ libc = "0.2"
 # GUI path only (`hyprcap gui`); CLI paths never call adw/gtk init.
 gtk4 = "0.9"
 libadwaita = "0.7"
+# GUI Share upload (worker thread). Not used on CLI paths.
+ureq = { version = "2.12", features = ["json"] }
+
+[workspace]
+members = ["share"]
+resolver = "2"

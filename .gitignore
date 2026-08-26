@@ -16,6 +16,11 @@ Thumbs.db
 # Local / env
 .env
 .env.*
+!.env.example
+
+# Share service local data (never commit clips)
+/share/data/
+/data/
 
 # Local agent scratch
 .grok/

@@ -1,0 +1,28 @@
+[package]
+name = "hyprcap-share"
+version = "0.1.0"
+edition = "2021"
+description = "Bearer upload + public player for Hyprcap Share MVP"
+license = "MIT"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", features = ["json"] }
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-util = "0.3"
+hex = "0.4"
+multer = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ulid = "1"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

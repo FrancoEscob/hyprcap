@@ -100,7 +100,11 @@ Closing the window **does not** stop a recording — use **Stop**.
 # audio_app = "Spotify"
 # mic_default = false
 # mic_device = ""                # empty = default input
+# share_base_url = "http://127.0.0.1:8787"   # optional Share MVP
+# share_token = "replace-me"
 ```
+
+Share (optional): after a recording, **Share** uploads the last file to a tiny in-repo HTTP service and copies a public watch URL. See [docs/share-mvp/SPEC.md](docs/share-mvp/SPEC.md).
 
 > If you used the pre-rename `record-ui` builds: old config lived in `~/.config/record-ui/`. Copy settings over if needed.
 

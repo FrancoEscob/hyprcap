@@ -2764,6 +2764,8 @@ mod tests {
                 // Avoid calling real hyprctl from unit tests.
                 fullscreen_output: Some("TEST-OUT".into()),
                 one_fps: None,
+                share_base_url: None,
+                share_token: None,
             }
         }
     }
