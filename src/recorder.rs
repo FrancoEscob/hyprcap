@@ -787,6 +787,7 @@ where
     /// Prepare Pulse capture source for the plan (or stub in tests).
     fn arm_audio_session(&mut self, plan: &AudioPlan) -> Result<Option<String>, CommandResult> {
         self.teardown_audio_session();
+        // setup_session scavenges leftover hyprcap_* modules after this teardown.
         self.audio_plan = plan.clone().normalized();
         if !self.audio_plan.enabled() {
             self.audio_session = None;
@@ -1861,6 +1862,7 @@ impl Clock for NullClock {
 }
 
 /// Last-resort cleanup: never intentionally orphan children on drop/panic paths.
+/// Pulse modules live in the PipeWire server — tear them down too, or sidetone leaks.
 ///
 /// Normal stop is [`Recorder::stop`]. Drop does not run success hooks.
 impl<S, C, N, Cl> Drop for Recorder<S, C, N, Cl>
@@ -1884,6 +1886,8 @@ where
         if let Some(mut child) = self.ffmpeg_child.take() {
             force_reap_recorder(&mut child, &self.clock);
         }
+        // Best-effort, same as child reap. kill -9 still needs the scavenger.
+        self.teardown_audio_session();
     }
 }
 
